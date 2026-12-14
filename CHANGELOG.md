@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.0] - 2026-12-14
+
+- Added `/cache-stats` command: cache hit-rate statistics from session usage data.
+  - `/cache-stats` — current session only.
+  - `/cache-stats N` — scan the last N session files (globbed from `~/.pi/agent/sessions/`), newest first.
+  - Shows overall hit rate, hit rate by request-gap bucket (<30s / 30s-2m / 2m-10m / 10m-30m / 30m-1h / 1h-3h / 3h+), and top-5 models by token volume.
+  - Helps diagnose whether misses are caused by TTL expiry vs LRU eviction vs context rewrites.
+- README updated with `/cache-stats` usage and example output.
+
 ## [1.0.0] - 2026-11-24
 
 Initial release.

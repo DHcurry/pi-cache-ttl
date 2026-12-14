@@ -211,6 +211,225 @@ export default function cacheTtlExtension(pi: ExtensionAPI) {
     render();
   });
 
+  // ── /cache-stats ──────────────────────────────────────────────
+  // Reads usage data from session entries (and optionally recent session files)
+  // to compute cache hit-rate statistics: overall hit rate, gap-bucket breakdown,
+  // and per-model breakdown.
+
+  interface HitRecord {
+    gapSeconds: number;
+    hitRate: number;
+    input: number;
+    cacheRead: number;
+    provider: string;
+    model: string;
+  }
+
+  /** Extract assistant messages with usage from a JSONL session file. */
+  function parseSessionFile(filePath: string): HitRecord[] {
+    const records: HitRecord[] = [];
+    let provider = "";
+    let model = "";
+    let prevTs: number | undefined;
+    try {
+      const fs = require("fs");
+      const content = fs.readFileSync(filePath, "utf-8");
+      for (const line of content.split("\n")) {
+        if (!line.trim()) continue;
+        let e: any;
+        try { e = JSON.parse(line); } catch { continue; }
+        if (e.type === "model_change") {
+          provider = e.provider ?? "";
+          model = e.modelId ?? "";
+        } else if (e.type === "message" && e.message?.role === "assistant") {
+          const u = e.message.usage;
+          if (!u || (u.input <= 0 && u.cacheRead <= 0)) continue;
+          const ts = e.timestamp ? Date.parse(e.timestamp) : NaN;
+          if (!Number.isFinite(ts)) continue;
+          const gap = prevTs !== undefined ? (ts - prevTs) / 1000 : 0;
+          prevTs = ts;
+          const total = u.input + u.cacheRead;
+          records.push({
+            gapSeconds: gap,
+            hitRate: total > 0 ? (u.cacheRead / total) * 100 : 0,
+            input: u.input,
+            cacheRead: u.cacheRead,
+            provider,
+            model,
+          });
+        }
+      }
+    } catch { /* unreadable — skip */ }
+    return records;
+  }
+
+  /** Extract assistant messages with usage from the current in-memory session. */
+  function parseCurrentSession(ctx: ExtensionContext): HitRecord[] {
+    const records: HitRecord[] = [];
+    let provider = "";
+    let model = "";
+    let prevTs: number | undefined;
+    try {
+      const entries = ctx.sessionManager.getEntries() as Array<{
+        type?: string;
+        timestamp?: string;
+        message?: { role?: string; usage?: { input?: number; cacheRead?: number } };
+        provider?: string;
+        modelId?: string;
+      }>;
+      for (const entry of entries) {
+        if (entry.type === "model_change") {
+          provider = entry.provider ?? "";
+          model = entry.modelId ?? "";
+        } else if (entry.type === "message" && entry.message?.role === "assistant") {
+          const u = entry.message.usage;
+          if (!u || (u.input <= 0 && u.cacheRead <= 0)) continue;
+          const ts = entry.timestamp ? Date.parse(entry.timestamp) : NaN;
+          if (!Number.isFinite(ts)) continue;
+          const gap = prevTs !== undefined ? (ts - prevTs) / 1000 : 0;
+          prevTs = ts;
+          const total = u.input + u.cacheRead;
+          records.push({
+            gapSeconds: gap,
+            hitRate: total > 0 ? (u.cacheRead / total) * 100 : 0,
+            input: u.input,
+            cacheRead: u.cacheRead,
+            provider,
+            model,
+          });
+        }
+      }
+    } catch { /* unreadable — skip */ }
+    return records;
+  }
+
+  const GAP_BUCKETS: Array<[string, number, number]> = [
+    ["<30s", 0, 30],
+    ["30s-2m", 30, 120],
+    ["2m-10m", 120, 600],
+    ["10m-30m", 600, 1800],
+    ["30m-1h", 1800, 3600],
+    ["1h-3h", 3600, 10800],
+    ["3h+", 10800, Infinity],
+  ];
+
+  function formatHitRateStats(records: HitRecord[], ctx: ExtensionContext, scope: string): string {
+    if (records.length === 0) {
+      return `No usage data found (${scope}).`;
+    }
+
+    const total = records.length;
+    const sumHit = records.reduce((s, r) => s + r.hitRate, 0);
+    const avgHit = sumHit / total;
+    const sumInput = records.reduce((s, r) => s + r.input, 0);
+    const sumCache = records.reduce((s, r) => s + r.cacheRead, 0);
+    const totalTokens = sumInput + sumCache;
+    const overallHit = totalTokens > 0 ? (sumCache / totalTokens) * 100 : 0;
+
+    // Gap-bucket breakdown
+    const gapLines: string[] = [];
+    for (const [label, lo, hi] of GAP_BUCKETS) {
+      const bucket = records.filter((r) => r.gapSeconds >= lo && r.gapSeconds < hi);
+      if (bucket.length === 0) continue;
+      const bAvg = bucket.reduce((s, r) => s + r.hitRate, 0) / bucket.length;
+      const bMiss = bucket.filter((r) => r.hitRate < 50).length;
+      gapLines.push(`  ${label.padEnd(10)} ${String(bucket.length).padStart(5)}  ${bAvg.toFixed(1).padStart(5)}%  miss:${bMiss}`);
+    }
+
+    // Per-model breakdown (top 5 by token volume)
+    const byModel = new Map<string, { calls: number; input: number; cache: number }>();
+    for (const r of records) {
+      const key = r.provider ? `${r.provider}/${r.model || "?"}` : "?";
+      const entry = byModel.get(key) ?? { calls: 0, input: 0, cache: 0 };
+      entry.calls++;
+      entry.input += r.input;
+      entry.cache += r.cacheRead;
+      byModel.set(key, entry);
+    }
+    const modelEntries = Array.from(byModel.entries())
+      .sort((a, b) => (b[1].input + b[1].cache) - (a[1].input + a[1].cache))
+      .slice(0, 5);
+    const modelLines = modelEntries.map(([k, v]) => {
+      const t = v.input + v.cache;
+      const hr = t > 0 ? ((v.cache / t) * 100).toFixed(1) : "0.0";
+      return `  ${k.padEnd(35)} ${v.calls}次  hit:${hr}%  ${(v.input / 1e6).toFixed(1)}M in + ${(v.cache / 1e6).toFixed(1)}M cache`;
+    });
+
+    const lines = [
+      `┌─ Cache Stats (${scope}) ${new Date().toISOString().slice(0, 10)}`,
+      `│`,
+      `│  Total calls:    ${total}`,
+      `│  Overall hit:    ${overallHit.toFixed(1)}%  (${(sumCache / 1e6).toFixed(1)}M cache / ${(totalTokens / 1e6).toFixed(1)}M total)`,
+      `│  Avg per-call:   ${avgHit.toFixed(1)}%`,
+      `│`,
+      `│  Hit rate by request gap:`,
+      ...gapLines,
+      `│`,
+      `│  Top models:`,
+      ...modelLines,
+      `└${'─'.repeat(60)}`,
+    ];
+    return lines.join("\n");
+  }
+
+  pi.registerCommand("cache-stats", {
+    description: "Show cache hit-rate statistics from session usage data. /cache-stats [N] scans last N session files.",
+    handler: async (args: string, ctx: ExtensionContext) => {
+      if (!ctx.hasUI) return;
+      const arg = (args ?? "").trim();
+
+      // Parse optional number of recent session files to scan
+      let fileCount = 0; // 0 = current session only
+      if (arg) {
+        const n = parseInt(arg, 10);
+        if (Number.isFinite(n) && n > 0) fileCount = n;
+      }
+
+      let records: HitRecord[];
+      let scope: string;
+
+      if (fileCount > 0) {
+        // Scan recent session files
+        scope = `last ${fileCount} sessions`;
+        records = [];
+        try {
+          const fs = require("fs");
+          const path = require("path");
+          const os = require("os");
+          const sessionsDir = path.join(os.homedir(), ".pi", "agent", "sessions");
+          const files: string[] = [];
+          function walk(dir: string) {
+            let entries: string[];
+            try { entries = fs.readdirSync(dir); } catch { return; }
+            for (const name of entries) {
+      const full = path.join(dir, name);
+      try {
+        const stat = fs.statSync(full);
+        if (stat.isDirectory()) walk(full);
+        else if (full.endsWith(".jsonl")) files.push(full);
+      } catch { /* skip */ }
+    }
+  }
+  walk(sessionsDir);
+  // Sort by mtime, newest first
+  files.sort((a, b) => {
+    try { return fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs; } catch { return 0; }
+  });
+  for (const f of files.slice(0, fileCount)) {
+    records = records.concat(parseSessionFile(f));
+  }
+        } catch { /* sessions dir unreadable */ }
+      } else {
+        // Current session only
+        scope = "this session";
+        records = parseCurrentSession(ctx);
+      }
+
+      const output = formatHitRateStats(records, ctx, scope);
+      ctx.ui.notify(output, "info");
+    },
+  });
+
   pi.registerCommand("cache-ttl", {
     description: "Show prompt-cache state; set TTL with /cache-ttl 90m, reset with /cache-ttl auto",
     handler: async (args: string, ctx: ExtensionContext) => {

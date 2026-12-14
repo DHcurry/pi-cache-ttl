@@ -67,7 +67,41 @@ pi -e ./pi-cache-ttl               # 仅本次启动试用，不写入配置
 /cache-ttl auto         # 清除手动覆盖，回到分层解析
 ```
 
-### 自定义 TTL
+#### `/cache-stats` — 缓存命中率统计
+
+```bash
+/cache-stats            # 当前 session 的缓存命中率
+/cache-stats 30         # 扫描最近 30 个 session 文件，汇总统计
+```
+
+从 session 的 usage 数据（`input` + `cacheRead`）计算命中率，按请求间隔分桶展示，直观看到「闲置多久后缓存开始 miss」：
+
+```
+┌─ Cache Stats (last 30 sessions) 2026-12-14
+│
+│  Total calls:    8004
+│  Overall hit:    97.2%  (1546.1M cache / 1591.2M total)
+│  Avg per-call:   96.8%
+│
+│  Hit rate by request gap:
+│  <30s         15133   98.3%  miss:78
+│  30s-2m        5129   94.9%  miss:210
+│  2m-10m        1976   92.9%  miss:124
+│  10m-30m        377   89.0%  miss:38
+│  30m-1h         105   88.2%  miss:11
+│  1h-3h           96   67.5%  miss:30
+│  3h+            128   17.5%  miss:99
+│
+│  Top models:
+│  xiaomi/mimo-v2.6-flash              2768次  hit:97.0%  28.2M in + 696.2M cache
+│  siliconflow/XingChenAGI/Xing4.1     2554次  hit:97.8%  6.8M in + 339.1M cache
+│  deepseek/deepseek-v4-flash           2167次  hit:99.6%  1.9M in + 462.5M cache
+└──────────────────────────────────────────────────
+```
+
+**用途**：判断你的工作模式下缓存是否稳定、TTL 是否够用、哪些 provider 的缓存行为更可靠。配合 `/cache-ttl` 的倒计时，一眼看出「这次 miss 是因为过期还是因为 LRU 逐出」。
+
+## 自定义 TTL
 
 **方式一：环境变量（全局）**
 
