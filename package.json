@@ -1,6 +1,6 @@
 {
   "name": "pi-cache-ttl",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Pi extension: live prompt-cache TTL countdown in the footer — shows how long your provider's prefix cache stays warm, per provider/model.",
   "keywords": [
     "pi-package",

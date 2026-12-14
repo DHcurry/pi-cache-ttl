@@ -5,11 +5,11 @@
 > A Pi extension that shows a live prompt-cache TTL countdown in your footer, so you always know how long the provider's prefix cache will stay warm.
 
 ```
-⏳ cache 12:34        ← 绿色：缓存充足
-⏳ cache 0:47         ← 黄色：剩余不足 5 分钟
-✕ cache expired 3:12  ← 红色：已过期，下一条消息将是 cache miss
-⏳ LRU idle 45:12     ← 按 provider 为 LRU 机制时：只显示闲置时长（无固定过期）
-⏳ idle 12:34 ·TTL?   ← provider 未公布 TTL 时：只报事实，不编造倒计时
+⏳ cache 12:34 · hit 97%      ← 绿色：缓存充足 + 命中率
+⏳ cache 0:47 · hit 94%       ← 黄色：剩余不足 5 分钟
+✕ cache expired 3:12 · hit 97% ← 红色：已过期，下一条消息将是 cache miss
+⏳ LRU idle 45:12 · hit 98%    ← LRU 机制：显示闲置时长 + 命中率
+⏳ idle 12:34 ·TTL? · hit 95%  ← 未公布 TTL 的 provider
 ```
 
 ## 为什么需要它
@@ -38,9 +38,10 @@ LLM provider 的前缀缓存（prompt cache）会在闲置一段时间后过期�
   - **fixed TTL**（xiaomi / anthropic / openai…）→ 倒计时 + 过期红字
   - **LRU**（deepseek / 本地 llama.cpp、ollama）→ 无固定过期，显示 `LRU idle` 闲置时长，按闲置久近变色
   - **unknown**（官方未公布，如部分中转/SiliconFlow）→ 灰色 `idle ·TTL?`，只报事实
+- **footer 常驻显示命中率**：每个 TTL 状态旁边实时显示本 session 的累计 cache hit rate（来自 usage 的 input vs cacheRead），命中率 ≥90% 绿色、≥50% 黄色、<50% 红色
+- **零成本**：只读 session 状态、只写 footer 一行，不发任何网络请求、不进 LLM 上下文
 - **断点续传**：恢复旧 session 时从文件里最后一条 assistant 消息接上倒计时
 - **模型切换感知**：`/model` 切换后立即按新模型的 TTL 重新解析
-- **零成本**：只读 session 状态、只写 footer 一行，不发任何网络请求、不进 LLM 上下文
 
 ## 安装
 

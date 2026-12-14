@@ -115,10 +115,13 @@ export default function cacheTtlExtension(pi: ExtensionAPI) {
   let lastActiveAt = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   let mountedCtx: ExtensionContext | undefined;
+  /** In-memory running hit-rate from current session entries (recomputed on each render). */
+  let sessionHitRate = -1;
 
   const render = () => {
     const ctx = mountedCtx;
     if (!ctx?.hasUI) return;
+    recomputeHitRate(ctx);
     if (!lastActiveAt) {
       ctx.ui.setStatus(STATUS_KEY, undefined);
       return;
@@ -149,6 +152,13 @@ export default function cacheTtlExtension(pi: ExtensionAPI) {
       // TTL not published — idle age only, no false countdown.
       text = ctx.ui.theme.fg("muted", `⏳ idle ${age} ·TTL?`);
     }
+
+    // Append running cache hit-rate from this session's usage data.
+    if (sessionHitRate >= 0) {
+      const hrTone = sessionHitRate >= 90 ? "success" : sessionHitRate >= 50 ? "warning" : "error";
+      text += ` ${ctx.ui.theme.fg(hrTone, `hit ${sessionHitRate.toFixed(0)}%`)}`;
+    }
+
     ctx.ui.setStatus(STATUS_KEY, text);
   };
 
@@ -161,7 +171,7 @@ export default function cacheTtlExtension(pi: ExtensionAPI) {
     timer = undefined;
   };
 
-  /** Seed lastActiveAt from the session's most recent real assistant request. */
+  /** Seed lastActiveAt and running hit-rate from the session's assistant messages. */
   const seedFromSession = (ctx: ExtensionContext) => {
     try {
       const entries = ctx.sessionManager.getEntries() as Array<{
@@ -169,18 +179,57 @@ export default function cacheTtlExtension(pi: ExtensionAPI) {
         timestamp?: string;
         message?: { role?: string; usage?: { input?: number; cacheRead?: number } };
       }>;
+      let totalInput = 0;
+      let totalCache = 0;
       for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i];
+        if (entry?.type !== "message" || entry.message?.role !== "assistant") continue;
+        const usage = entry.message.usage;
+        if (!usage || (usage.input <= 0 && usage.cacheRead <= 0)) continue;
+        // lastActiveAt: first hit from the end
+        if (!lastActiveAt) {
+          const t = entry.timestamp ? Date.parse(entry.timestamp) : Number.NaN;
+          if (Number.isFinite(t)) lastActiveAt = t;
+        }
+        totalInput += usage.input || 0;
+        totalCache += usage.cacheRead || 0;
+      }
+      const total = totalInput + totalCache;
+      sessionHitRate = total > 0 ? (totalCache / total) * 100 : -1;
+    } catch {
+      // Unreadable session — start cold, the first request will arm the countdown.
+    }
+  };
+
+  /** Light recompute of hit rate — called on each render tick so new responses are picked up. */
+  const recomputeHitRate = (ctx: ExtensionContext) => {
+    try {
+      const entries = ctx.sessionManager.getEntries() as Array<{
+        type?: string;
+        message?: { role?: string; usage?: { input?: number; cacheRead?: number } };
+      }>;
+      let totalInput = 0;
+      let totalCache = 0;
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i];
+        if (entry?.type !== "message" || entry.message?.role !== "assistant") continue;
+        const usage = entry.message.usage;
+        if (!usage || (usage.input <= 0 && usage.cacheRead <= 0)) continue;
+        totalInput += usage.input || 0;
+        totalCache += usage.cacheRead || 0;
+      }
+      const total = totalInput + totalCache;
+      sessionHitRate = total > 0 ? (totalCache / total) * 100 : -1;
+      // lastActiveAt: last assistant message with usage
+      for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
         if (entry?.type !== "message" || entry.message?.role !== "assistant") continue;
         const usage = entry.message.usage;
         if (!usage || (usage.input <= 0 && usage.cacheRead <= 0)) continue;
         const t = entry.timestamp ? Date.parse(entry.timestamp) : Number.NaN;
         if (Number.isFinite(t)) lastActiveAt = t;
-        return;
       }
-    } catch {
-      // Unreadable session — start cold, the first request will arm the countdown.
-    }
+    } catch { /* ignore */ }
   };
 
   pi.on("session_start", async (_event, ctx) => {

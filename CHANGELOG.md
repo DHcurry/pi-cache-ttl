@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0] - 2026-12-14
+
+- Footer now displays running cache hit-rate alongside the TTL countdown: `⏳ cache 12:34 · hit 97%`.
+  - Hit rate is computed from session usage data (`cacheRead / (input + cacheRead)`).
+  - Color-coded: green ≥90%, yellow ≥50%, red <50%.
+  - Recomputed on every render tick so new responses are picked up immediately.
+  - Seeds from existing session entries on `session_start` for resume support.
+
 ## [1.1.0] - 2026-12-14
 
 - Added `/cache-stats` command: cache hit-rate statistics from session usage data.
